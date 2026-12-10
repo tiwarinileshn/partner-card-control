@@ -1,0 +1,108 @@
+services:
+  jwe-keygen:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /work
+    volumes:
+      - ./tools:/work/tools:ro
+      - ./.dev-keys:/work/.dev-keys
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ ! -f /work/.dev-keys/bank-dev-1.private.pem ]; then
+          dotnet run /work/tools/jwe-tool.cs -- keygen --out /work/.dev-keys
+        fi
+        chmod 755 /work/.dev-keys && chmod 644 /work/.dev-keys/*.pem
+
+  mock-identity-provider:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.stub
+      args:
+        PROJECT_DIR: mock-identity-provider
+        CSPROJ_NAME: MockIdentityProvider.csproj
+        DLL_NAME: MockIdentityProvider.dll
+    ports:
+      - "5090:5090"
+    environment:
+      ASPNETCORE_URLS: http://+:5090
+      Issuer: http://mock-identity-provider:5090
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  tokenisation-stub:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.stub
+      args:
+        PROJECT_DIR: tokenisation-stub
+        CSPROJ_NAME: TokenisationStub.csproj
+        DLL_NAME: TokenisationStub.dll
+    ports:
+      - "5070:5070"
+    environment:
+      ASPNETCORE_URLS: http://+:5070
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5070/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  card-platform-stub:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.stub
+      args:
+        PROJECT_DIR: card-platform-stub
+        CSPROJ_NAME: CardPlatformStub.csproj
+        DLL_NAME: CardPlatformStub.dll
+    ports:
+      - "5080:5080"
+    environment:
+      ASPNETCORE_URLS: http://+:5080
+      Faults__LatencyMs: ${CARD_PLATFORM_LATENCY_MS:-0}
+      Faults__ErrorRate: ${CARD_PLATFORM_ERROR_RATE:-0}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  card-control-api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    ports:
+      - "5050:5050"
+    volumes:
+      - ./.dev-keys:/app/keys:ro
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_URLS: http://+:5050
+      Jwt__Authority: http://mock-identity-provider:5090
+      Jwt__Audience: api://card-control
+      Jwt__RequireHttpsMetadata: "false"
+      Jwe__Keys__bank-dev-1: /app/keys/bank-dev-1.private.pem
+      Downstream__TokenisationBaseUrl: http://tokenisation-stub:5070
+      Downstream__CardPlatformBaseUrl: http://card-platform-stub:5080
+    depends_on:
+      jwe-keygen:
+        condition: service_completed_successfully
+      mock-identity-provider:
+        condition: service_healthy
+      tokenisation-stub:
+        condition: service_healthy
+      card-platform-stub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5050/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s

@@ -1,0 +1,24 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG PROJECT_DIR
+ARG CSPROJ_NAME
+WORKDIR /src
+
+COPY ["${PROJECT_DIR}/${CSPROJ_NAME}", "${PROJECT_DIR}/"]
+RUN dotnet restore "${PROJECT_DIR}/${CSPROJ_NAME}"
+
+COPY ["${PROJECT_DIR}/", "${PROJECT_DIR}/"]
+RUN dotnet publish "${PROJECT_DIR}/${CSPROJ_NAME}" -c Release -o /app/publish --no-restore
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+ARG DLL_NAME
+ENV STUB_DLL="${DLL_NAME}"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=build /app/publish .
+
+USER $APP_UID
+ENTRYPOINT ["sh", "-c", "exec dotnet \"$STUB_DLL\""]
